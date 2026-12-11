@@ -1,0 +1,34 @@
+# Buttons, option A (recommended for loose buttons):
+# MCP23017 on the CYD I2C header, one button per pin, other side of every
+# button to GND. Internal pull-ups, no resistors or diodes needed.
+#
+#   MCP23017 pin   number   Button
+#   GPA0..GPA7     0..7     0..7
+#   GPB0, GPB1     8, 9     8, 9
+#   GPB2           10       OPEN
+#   GPB3           11       CLOSE
+#   GPB4           12       RESET
+#   GPB5           13       WAKE
+#   GPB6, GPB7     14, 15   spare
+#
+# Address 0x20 = A0, A1, A2 tied to GND. Tie RESET pin of the MCP23017 to 3.3V.
+
+mcp23017:
+  - id: buttons_io
+    address: 0x20
+
+binary_sensor:
+  - { platform: gpio, id: btn_0, pin: { mcp23xxx: buttons_io, number: 0, mode: { input: true, pullup: true }, inverted: true }, filters: [ delayed_on_off: 20ms ], on_press: [ { script.execute: { id: handle_key, key: "0" } } ] }
+  - { platform: gpio, id: btn_1, pin: { mcp23xxx: buttons_io, number: 1, mode: { input: true, pullup: true }, inverted: true }, filters: [ delayed_on_off: 20ms ], on_press: [ { script.execute: { id: handle_key, key: "1" } } ] }
+  - { platform: gpio, id: btn_2, pin: { mcp23xxx: buttons_io, number: 2, mode: { input: true, pullup: true }, inverted: true }, filters: [ delayed_on_off: 20ms ], on_press: [ { script.execute: { id: handle_key, key: "2" } } ] }
+  - { platform: gpio, id: btn_3, pin: { mcp23xxx: buttons_io, number: 3, mode: { input: true, pullup: true }, inverted: true }, filters: [ delayed_on_off: 20ms ], on_press: [ { script.execute: { id: handle_key, key: "3" } } ] }
+  - { platform: gpio, id: btn_4, pin: { mcp23xxx: buttons_io, number: 4, mode: { input: true, pullup: true }, inverted: true }, filters: [ delayed_on_off: 20ms ], on_press: [ { script.execute: { id: handle_key, key: "4" } } ] }
+  - { platform: gpio, id: btn_5, pin: { mcp23xxx: buttons_io, number: 5, mode: { input: true, pullup: true }, inverted: true }, filters: [ delayed_on_off: 20ms ], on_press: [ { script.execute: { id: handle_key, key: "5" } } ] }
+  - { platform: gpio, id: btn_6, pin: { mcp23xxx: buttons_io, number: 6, mode: { input: true, pullup: true }, inverted: true }, filters: [ delayed_on_off: 20ms ], on_press: [ { script.execute: { id: handle_key, key: "6" } } ] }
+  - { platform: gpio, id: btn_7, pin: { mcp23xxx: buttons_io, number: 7, mode: { input: true, pullup: true }, inverted: true }, filters: [ delayed_on_off: 20ms ], on_press: [ { script.execute: { id: handle_key, key: "7" } } ] }
+  - { platform: gpio, id: btn_8, pin: { mcp23xxx: buttons_io, number: 8, mode: { input: true, pullup: true }, inverted: true }, filters: [ delayed_on_off: 20ms ], on_press: [ { script.execute: { id: handle_key, key: "8" } } ] }
+  - { platform: gpio, id: btn_9, pin: { mcp23xxx: buttons_io, number: 9, mode: { input: true, pullup: true }, inverted: true }, filters: [ delayed_on_off: 20ms ], on_press: [ { script.execute: { id: handle_key, key: "9" } } ] }
+  - { platform: gpio, id: btn_open,  pin: { mcp23xxx: buttons_io, number: 10, mode: { input: true, pullup: true }, inverted: true }, filters: [ delayed_on_off: 20ms ], on_press: [ { script.execute: { id: handle_key, key: "O" } } ] }
+  - { platform: gpio, id: btn_close, pin: { mcp23xxx: buttons_io, number: 11, mode: { input: true, pullup: true }, inverted: true }, filters: [ delayed_on_off: 20ms ], on_press: [ { script.execute: { id: handle_key, key: "C" } } ] }
+  - { platform: gpio, id: btn_reset, pin: { mcp23xxx: buttons_io, number: 12, mode: { input: true, pullup: true }, inverted: true }, filters: [ delayed_on_off: 20ms ], on_press: [ { script.execute: { id: handle_key, key: "R" } } ] }
+  - { platform: gpio, id: btn_wake,  pin: { mcp23xxx: buttons_io, number: 13, mode: { input: true, pullup: true }, inverted: true }, filters: [ delayed_on_off: 20ms ], on_press: [ { script.execute: { id: handle_key, key: "W" } } ] }

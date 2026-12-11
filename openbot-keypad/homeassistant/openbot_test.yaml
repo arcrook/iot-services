@@ -1,0 +1,240 @@
+# =============================================================================
+# OpenBot test bench - Home Assistant package
+#
+# Makes a home Home Assistant stand in for the hackspace side of OpenBot, so
+# the CYD keypad can be finished and tested before it goes to the space:
+#
+#   * built-in stand-in for hardware2mqtt: answers openbot/request/hours with the
+#     same topics (plain open/hours/closing, retained openbot/state JSON,
+#     openbot/message last), and a simulated knob
+#   * fake mqtt2slack: every openbot/message is written to the logbook
+#   * test controls: service on/off, slow reply, "expire in N minutes",
+#     clear retained status
+#
+# The status sensors read the retained openbot/state JSON (like the keypad),
+# not the plain openbot/open etc., which are no longer retained.
+#
+# Needs: Mosquitto broker add-on + MQTT integration. Copy this file to
+# /config/packages/ and add to configuration.yaml:
+#     homeassistant:
+#       packages: !include_dir_named packages
+# See README.md in this folder.
+#
+# To test the REAL patched hardware2mqtt instead, turn off
+# "OpenBot test: built-in service" and run the script against this broker.
+# Messages are prefixed [TEST] so they're obvious.
+# =============================================================================
+
+input_boolean:
+  openbot_test_service:
+    name: "OpenBot test: built-in service"
+    icon: mdi:server
+    initial: true
+
+input_text:
+  openbot_test_slack:
+    name: "Fake Slack post"
+    icon: mdi:slack
+    max: 255
+
+input_number:
+  openbot_test_reply_delay:
+    name: "OpenBot test: reply delay"
+    min: 0
+    max: 20
+    step: 1
+    unit_of_measurement: s
+    icon: mdi:timer-sand
+    initial: 0
+  openbot_test_knob_hours:
+    name: "OpenBot test: knob hours"
+    min: 0
+    max: 8
+    step: 1
+    mode: slider
+    icon: mdi:knob
+    initial: 3
+  openbot_test_expire_minutes:
+    name: "OpenBot test: expire in"
+    min: 1
+    max: 30
+    step: 1
+    unit_of_measurement: min
+    icon: mdi:timer-alert
+    initial: 1
+
+mqtt:
+  binary_sensor:
+    - name: "OpenBot open"
+      unique_id: openbot_test_open
+      state_topic: openbot/state
+      value_template: "{{ 'True' if value_json.open else 'False' }}"
+      payload_on: "True"
+      payload_off: "False"
+      icon: mdi:door
+    - name: "OpenBot keypad online"
+      unique_id: openbot_test_keypad_online
+      state_topic: esphome/openbot/keypad/status
+      payload_on: online
+      payload_off: offline
+      device_class: connectivity
+  sensor:
+    - name: "OpenBot hours"
+      unique_id: openbot_test_hours
+      state_topic: openbot/state
+      value_template: "{{ value_json.hours }}"
+      unit_of_measurement: h
+    - name: "OpenBot closing"
+      unique_id: openbot_test_closing
+      state_topic: openbot/state
+      device_class: timestamp
+      value_template: "{{ (value_json.closing | float(0)) | as_datetime if value_json.closing | float(0) > 0 else none }}"
+    - name: "OpenBot source"
+      unique_id: openbot_test_source
+      state_topic: openbot/state
+      value_template: "{{ value_json.source }}"
+    - name: "OpenBot last message"
+      unique_id: openbot_test_last_message
+      state_topic: openbot/state
+      value_template: "{{ value_json.message[:250] }}"
+    - name: "OpenBot last request"
+      unique_id: openbot_test_last_request
+      state_topic: openbot/request/hours
+      icon: mdi:dialpad
+    - name: "OpenBot knob position"
+      unique_id: openbot_test_knob_pos
+      state_topic: esphome/openbot/prime-test/sensor/knob_pos/state
+
+script:
+  # Same publish set and order as patched hardware2mqtt publishStatus().
+  openbot_test_publish:
+    alias: "OpenBot test: publish status"
+    mode: queued
+    fields:
+      hours: { description: "Whole hours, 0 = close" }
+      source: { description: "knob / keypad / test" }
+      closes_in_seconds: { description: "Optional: closing time = now + this (test only)" }
+    variables:
+      h: "{{ hours | int(0) }}"
+      is_open: "{{ h > 0 }}"
+      secs: "{{ closes_in_seconds | default(0) | int(0) }}"
+      closing: >-
+        {%- set n = as_timestamp(now()) | int -%}
+        {{ (n + secs) if secs > 0 else ((n + h * 3600 + 899) // 900 * 900) }}.0
+      msg: >-
+        {%- if is_open -%}
+        [TEST] OpenBot - Hackspace! Open to members! For approximately
+        {{ '1 hour' if h == 1 else h ~ ' hours' }}!
+        ({{ (closing | float) | timestamp_custom('%H:%M') }})
+        {%- else -%}
+        [TEST] The space is closed.
+        {%- endif -%}
+    sequence:
+      # Plain topics: NOT retained (other hackspace kit may act on them).
+      - action: mqtt.publish
+        data: { topic: openbot/open, payload: "{{ 'True' if is_open else 'False' }}", retain: false }
+      - action: mqtt.publish
+        data: { topic: openbot/hours, payload: "{{ h }}", retain: false }
+      - action: mqtt.publish
+        data: { topic: openbot/closing, payload: "{{ closing }}", retain: false }
+      # Retained snapshot for displays.
+      - action: mqtt.publish
+        data:
+          topic: openbot/state
+          retain: true
+          payload: >-
+            {{ {'open': is_open | bool, 'hours': h | int, 'closing': closing | float,
+                'source': source, 'message': msg} | to_json }}
+      # Not retained, published last: the keypad's "done" signal.
+      - action: mqtt.publish
+        data: { topic: openbot/message, payload: "{{ msg }}", retain: false }
+
+  # Behaves like the real knob box: sets the knob position, then presses the button.
+  openbot_test_knob_press:
+    alias: "OpenBot test: press knob button"
+    icon: mdi:knob
+    sequence:
+      - action: mqtt.publish
+        data:
+          topic: esphome/openbot/prime-test/sensor/knob_pos/state
+          payload: "{{ 64 + 128 * (states('input_number.openbot_test_knob_hours') | int) + 64 }}"
+      - delay: { milliseconds: 300 }
+      - action: mqtt.publish
+        data: { topic: esphome/openbot/prime-test/binary_sensor/button/state, payload: "ON" }
+      - delay: { seconds: 5 }
+      - action: mqtt.publish
+        data: { topic: esphome/openbot/prime-test/binary_sensor/button/state, payload: "OFF" }
+
+  # Open with a closing time only N minutes away, to test the "time's up" reminders
+  # without waiting an hour. (Test only - the real service always rounds to 15 min.)
+  openbot_test_open_expiring:
+    alias: "OpenBot test: open, expiring soon"
+    icon: mdi:timer-alert
+    sequence:
+      - action: script.openbot_test_publish
+        data:
+          hours: 1
+          source: test
+          closes_in_seconds: "{{ (states('input_number.openbot_test_expire_minutes') | int) * 60 }}"
+
+  # Wipe retained status, to test the keypad booting with no status ("Waiting...").
+  openbot_test_clear_status:
+    alias: "OpenBot test: clear retained status"
+    icon: mdi:broom
+    sequence:
+      # state is the live one; the others clear leftovers from the old
+      # all-retained version of hardware2mqtt.
+      - repeat:
+          for_each: [state, open, hours, closing, source, last_message]
+          sequence:
+            - action: mqtt.publish
+              data: { topic: "openbot/{{ repeat.item }}", payload: "", retain: true }
+
+automation:
+  - id: openbot_test_service_request
+    alias: "OpenBot test: answer keypad request"
+    mode: queued
+    triggers:
+      - trigger: mqtt
+        topic: openbot/request/hours
+    conditions:
+      - condition: state
+        entity_id: input_boolean.openbot_test_service
+        state: "on"
+      # Same validation as hardware2mqtt: whole number 0..12, anything else ignored
+      - condition: template
+        value_template: "{{ trigger.payload | trim is match('^\\d+$') and trigger.payload | int <= 12 }}"
+    actions:
+      - delay: { seconds: "{{ states('input_number.openbot_test_reply_delay') | int }}" }
+      - action: script.openbot_test_publish
+        data: { hours: "{{ trigger.payload | int }}", source: keypad }
+
+  - id: openbot_test_service_knob
+    alias: "OpenBot test: answer knob press"
+    mode: queued
+    triggers:
+      - trigger: mqtt
+        topic: esphome/openbot/prime-test/binary_sensor/button/state
+        payload: "ON"
+    conditions:
+      - condition: state
+        entity_id: input_boolean.openbot_test_service
+        state: "on"
+    actions:
+      - action: script.openbot_test_publish
+        data:
+          hours: "{{ [((states('sensor.openbot_knob_position') | int(0)) - 64) // 128, 0] | max }}"
+          source: knob
+
+  # Fake mqtt2slack: what would have gone to Slack (from either service).
+  - id: openbot_test_fake_slack
+    alias: "OpenBot test: fake Slack"
+    mode: queued
+    triggers:
+      - trigger: mqtt
+        topic: openbot/message
+    actions:
+      # Every post becomes one logbook entry for this input_text (see the dashboard).
+      - action: input_text.set_value
+        target: { entity_id: input_text.openbot_test_slack }
+        data: { value: "{{ trigger.payload[:255] }}" }

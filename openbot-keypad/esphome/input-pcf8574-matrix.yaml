@@ -1,0 +1,47 @@
+# Buttons, option A (default): PCF8574 (8 pins) with the 14 loose buttons wired as a
+# 4x4 matrix. Each button connects one row wire to one column wire.
+#
+#   As wired: PCF8574 P0..P3 = columns 1..4, P7..P4 = rows 1..4 (P7 = row 1, P4 = row 4)
+#
+#            col1(P0) col2(P1) col3(P2) col4(P3)
+#   row1(P7)   1        2        3      WAKE
+#   row2(P6)   4        5        6      OPEN
+#   row3(P5)   7        8        9      CLOSE
+#   row4(P4)   -        0        -      RESET
+#
+# Diodes: each column wire has a diode with its cathode (band) towards the PCF8574
+# column pin. Current can only flow from a row pin, through the button, into a
+# column pin. So the scan runs "sideways": the column pins P0..P3 are the ones
+# driven low one at a time, and the row pins P7..P4 are read (pulled high by the
+# PCF8574). In matrix_keypad terms that makes the columns its "rows", and the key
+# map below is the table above read column by column.
+# (Without diodes, either direction works.)
+#
+# Address 0x20 = PCF8574 with A0-A2 low; PCF8574A boards start at 0x38.
+
+pcf8574:
+  - id: buttons_io
+    address: 0x20
+
+matrix_keypad:
+  id: keypad
+  # matrix_keypad "rows" = driven = our columns (P0..P3)
+  rows:
+    - pin: { pcf8574: buttons_io, number: 0 }   # col 1
+    - pin: { pcf8574: buttons_io, number: 1 }   # col 2
+    - pin: { pcf8574: buttons_io, number: 2 }   # col 3
+    - pin: { pcf8574: buttons_io, number: 3 }   # col 4
+  # matrix_keypad "columns" = read = our rows (P7..P4)
+  columns:
+    - pin: { pcf8574: buttons_io, number: 7 }   # row 1
+    - pin: { pcf8574: buttons_io, number: 6 }   # row 2
+    - pin: { pcf8574: buttons_io, number: 5 }   # row 3
+    - pin: { pcf8574: buttons_io, number: 4 }   # row 4
+  # Column by column of the table above. O=open C=close R=reset W=wake, '-' = no button.
+  #      col1 col2 col3 col4
+  keys: "147-2580369-WOCR"
+  debounce_time: 20
+  on_key:
+    - script.execute:
+        id: handle_key
+        key: !lambda return std::string(1, (char) x);

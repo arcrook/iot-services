@@ -1,0 +1,153 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>OpenBot Keypad screens</title>
+<style>
+@font-face { font-family: "Montserrat"; src: url("file:///usr/share/fonts/truetype/google-fonts/ofl/montserrat/Montserrat[wght].ttf"); font-weight: 100 900; }
+
+/* Brand (from the hackspace logo + website) */
+:root {
+  --lhs-blue: #5F9FBC;      /* logo circle */
+  --lhs-teal: #2F647D;      /* leedshackspace.org.uk accent */
+  --lhs-deep: #005478;      /* leedshackspace.org.uk deep accent */
+  --lhs-blue-strong: #3F82A1; /* logo blue, darkened so white text reads well */
+  --bg: #0E1A20;            /* screen background: very dark brand teal */
+  --card: #172830;
+  --text: #FFFFFF;
+  --muted: #9DB8C5;
+  --faint: #5E7A87;
+
+  /* State colours */
+  --open: #2E8540;
+  --closed: #3B4A53;
+  --entry: var(--lhs-blue-strong);
+  --confirm: #B0303F;
+  --sending: #C97A00;
+  --sent: #2E8540;
+  --failed: #C0392B;
+  --unknown: #3B4A53;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { background: #D9E2E6; font-family: "Montserrat"; font-weight: 500; -webkit-font-smoothing: antialiased; }
+
+.screen {
+  position: relative; width: 320px; height: 480px; overflow: hidden;
+  background: var(--bg); color: var(--text);
+}
+
+/* Header: always brand */
+.hdr { position: absolute; left: 0; top: 0; width: 320px; height: 56px; background: var(--lhs-teal);
+       display: flex; align-items: center; padding: 0 14px; gap: 10px; }
+.hdr svg { width: 36px; height: 36px; flex: none; }
+.hdr .name { font-size: 16px; line-height: 18px; }
+.hdr .sub { font-size: 12px; line-height: 15px; color: #BFDCE8; }
+.hdr .clock { margin-left: auto; font-size: 16px; color: #E3F0F5; }
+
+/* State banner */
+.banner { position: absolute; left: 0; top: 56px; width: 320px; height: 150px;
+          display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; }
+.kicker { font-size: 14px; letter-spacing: 1.5px; opacity: .85; }
+.headline { font-size: 52px; font-weight: 700; line-height: 60px; letter-spacing: 1px; }
+.headline.small { font-size: 44px; }
+.bsub { font-size: 20px; margin-top: 2px; }
+.icon { display: inline-block; vertical-align: -6px; margin-right: 8px; }
+
+/* Body */
+.detail { position: absolute; left: 16px; top: 222px; width: 288px; font-size: 20px; line-height: 27px; }
+.detail .muted { color: var(--muted); font-size: 16px; line-height: 22px; display: block; margin-top: 4px; }
+.msg { position: absolute; left: 16px; top: 296px; width: 288px; padding: 10px 12px;
+       background: var(--card); border-left: 3px solid var(--lhs-blue); border-radius: 6px;
+       font-size: 14px; line-height: 19px; color: var(--muted); }
+.msg .lbl { font-size: 11px; letter-spacing: 1px; color: var(--faint); display: block; margin-bottom: 3px; }
+
+.caret-i { display: inline-block; width: 4px; height: 44px; background: rgba(255,255,255,.75); margin-left: 4px; vertical-align: -4px; }
+.entrybox { position: absolute; left: 16px; top: 222px; width: 288px; height: 64px; border: 2px solid var(--lhs-blue);
+            border-radius: 8px; display: flex; align-items: center; padding: 0 16px; gap: 12px; }
+.entrybox .digits { font-size: 40px; font-weight: 700; }
+.entrybox .caret { width: 3px; height: 38px; background: var(--lhs-blue); }
+.entrybox .unit { margin-left: auto; font-size: 18px; color: var(--muted); }
+.preview { position: absolute; left: 16px; top: 300px; width: 288px; font-size: 22px; line-height: 30px; }
+.preview .muted { color: var(--muted); font-size: 16px; display: block; }
+
+/* Key hints: chips that match the physical buttons */
+.hints { position: absolute; left: 16px; top: 410px; width: 288px; display: flex; flex-wrap: nowrap; gap: 6px; white-space: nowrap;
+         align-items: center; font-size: 13px; color: var(--muted); }
+.key { display: inline-block; border: 1.5px solid var(--faint); border-radius: 4px; padding: 2px 6px;
+       font-size: 12px; letter-spacing: .5px; color: var(--text); }
+.key.open { border-color: var(--open); background: rgba(46,133,64,.25); }
+.key.close { border-color: var(--confirm); background: rgba(176,48,63,.25); }
+
+/* Footer */
+.ftr { position: absolute; left: 0; bottom: 0; width: 320px; height: 32px; background: #0A1318;
+       display: flex; align-items: center; padding: 0 14px; font-size: 12px; color: var(--faint); }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: #3DBE6A; margin-right: 6px; }
+.dot.off { background: var(--failed); }
+.ftr .right { margin-left: auto; }
+
+.bar { position: absolute; left: 16px; top: 296px; width: 288px; height: 6px; border-radius: 3px; background: var(--card); }
+.bar i { display: block; height: 6px; width: 40%; border-radius: 3px; background: var(--sending); }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script>
+const LOGO = `<svg viewBox="0 0 135 135"><circle cx="67.5" cy="67.5" r="67.5" fill="#5f9fbc"/><g transform="scale(1.1842105)"><path fill="#fff" d="M 57,98.501 43.999,85.5 46.217,83.282 30.717,67.781 28.499,70 15.498,57 34.987,37.51 l 13.002,13 -4.234,4.235 2.66,2.661 10.992,-10.993 -2.66,-2.66 -4.089,4.089 L 37.656,34.841 57,15.497 70.001,28.498 67.784,30.716 83.282,46.216 85.501,43.998 98.503,57 79.159,76.343 66.157,63.342 70.246,59.253 68.083,57.09 57.091,68.083 59.253,70.245 63.487,66.011 76.49,79.014 57,98.501 z"/></g></svg>`;
+const TICK = `<svg class="icon" width="34" height="34" viewBox="0 0 24 24"><path d="M4 12.5l5 5L20 6.5" stroke="#fff" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+const WARN = `<svg class="icon" width="34" height="34" viewBox="0 0 24 24"><path d="M12 3L2 21h20L12 3z" fill="none" stroke="#fff" stroke-width="2.2" stroke-linejoin="round"/><path d="M12 10v5M12 17.6v.4" stroke="#fff" stroke-width="2.2" stroke-linecap="round"/></svg>`;
+const k = (t, c='') => `<span class="key ${c}">${t}</span>`;
+
+const header = (clock='Tue 19:54') => `<div class="hdr">${LOGO}<div><div class="name">Leeds Hackspace</div><div class="sub">OpenBot</div></div><div class="clock">${clock}</div></div>`;
+const footer = (online=true) => `<div class="ftr"><span class="dot ${online?'':'off'}"></span>${online?'Online':'MQTT offline'}<span class="right">OpenBot keypad</span></div>`;
+const banner = (bg, kicker, headline, sub='', cls='') =>
+  `<div class="banner" style="background:${bg}">${kicker?`<div class="kicker">${kicker}</div>`:''}<div class="headline ${cls}">${headline}</div>${sub?`<div class="bsub">${sub}</div>`:''}</div>`;
+
+const S = {
+  open: header() + banner('var(--open)', 'THE SPACE IS', 'OPEN', 'until ~22:00') +
+    `<div class="detail">2h 6m left<span class="muted">Set via keypad at 18:58</span></div>` +
+    `<div class="msg"><span class="lbl">LAST POST TO SLACK</span>OpenBot - Hackspace! Open to members! For approximately 3 hours! (22:00)</div>` +
+    `<div class="hints">${k('0–9')} then ${k('OPEN','open')} · ${k('CLOSE','close')} twice</div>` + footer(),
+
+  closed: header() + banner('var(--closed)', 'THE SPACE IS', 'CLOSED') +
+    `<div class="detail">Nobody has said they're in.<span class="muted">Set via knob at 17:30</span></div>` +
+    `<div class="msg"><span class="lbl">LAST POST TO SLACK</span>The space is closed. You can get in if you're a keyholder.</div>` +
+    `<div class="hints">${k('0–9')} then ${k('OPEN','open')} to open the space</div>` + footer(),
+
+  entry: header() + banner('var(--entry)', 'OPEN THE SPACE FOR', '3<span class="caret-i"></span> hours') +
+    `<div class="detail">Open until ~22:45<span class="muted">Up to 12 hours. Rounded up to the next quarter hour.</span></div>` +
+    `<div class="hints">${k('OPEN','open')} post to Slack · ${k('RESET')} clear</div>` + footer(),
+
+  confirm: header() + banner('var(--confirm)', 'ARE YOU SURE?', 'Close?', '', 'small') +
+    `<div class="detail">Press CLOSE again to mark the space closed.<span class="muted">Cancels itself in 5 seconds</span></div>` +
+    `<div class="hints">${k('CLOSE','close')} confirm · ${k('RESET')} cancel</div>` + footer(),
+
+  sending: header() + banner('var(--sending)', '', 'Sending…', '', 'small') +
+    `<div class="detail">Waiting for OpenBot to confirm…</div><div class="bar"><i></i></div>` +
+    `<div class="hints">Buttons are paused for a moment</div>` + footer(),
+
+  sent: header() + banner('var(--sent)', '', TICK + 'Posted', 'Open until ~22:45', 'small') +
+    `<div class="detail">Open for 3 hours.</div>` +
+    `<div class="msg" style="top:262px"><span class="lbl">POSTED TO SLACK</span>Leeds Hackspace Members! OpenBot says there's someone at the space for at least the next 3 hours. (22:45)</div>` +
+    `<div class="hints">${k('WAKE')} or ${k('RESET')} back to status</div>` + footer(),
+
+  failed: header() + banner('var(--failed)', '', WARN + 'Not sent', '', 'small') +
+    `<div class="detail">OpenBot service didn't reply.<span class="muted">Is hardware2mqtt running? Nothing was posted to Slack.</span></div>` +
+    `<div class="hints">${k('WAKE')} or ${k('RESET')} back to status</div>` + footer(),
+
+  offline: header('--:--') + banner('var(--unknown)', 'STARTING UP', 'Waiting…', '', 'small') +
+    `<div class="detail">No status from OpenBot yet.<span class="muted">Connecting to the hackspace network</span></div>` +
+    `<div class="hints">Posting works once it says Online</div>` + footer(false),
+
+  // Alternative: brand blue for OPEN instead of green
+  open_brand: header() + banner('var(--lhs-blue-strong)', 'THE SPACE IS', 'OPEN', 'until ~22:00') +
+    `<div class="detail">2h 6m left<span class="muted">Set via keypad at 18:58</span></div>` +
+    `<div class="msg"><span class="lbl">LAST POST TO SLACK</span>OpenBot - Hackspace! Open to members! For approximately 3 hours! (22:00)</div>` +
+    `<div class="hints">${k('0–9')} then ${k('OPEN','open')} · ${k('CLOSE','close')} twice</div>` + footer(),
+};
+
+const which = new URLSearchParams(location.search).get('s') || 'open';
+document.getElementById('root').innerHTML = `<div class="screen">${S[which]}</div>`;
+</script>
+</body>
+</html>

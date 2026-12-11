@@ -1,0 +1,592 @@
+# =============================================================================
+# OpenBot Keypad — second OpenBot interface for Leeds Hackspace
+#
+# Board:   3.5" ESP32-32E "Cheap Yellow Display" (ST7796, 320x480)
+# Input:   14 loose buttons (0-9, OPEN, CLOSE, RESET, WAKE) on an I2C expander
+#          (CYD I2C header: IO32/IO25). Wiring option chosen under `packages:`.
+# Talks:   MQTT only. Does NOT replace the original knob OpenBot.
+#
+#   keypad --(openbot/request/hours)--> hardware2mqtt --> openbot/* --> mqtt2slack
+#      ^                                                     |
+#      +------------------ status topics --------------------+
+#
+# See README.md and ../README.md for wiring, the MQTT contract and the hardware2mqtt change.
+# Checked against ESPHome source at 2026.12.0-dev; not yet compiled on hardware.
+# =============================================================================
+
+substitutions:
+  name: lhs-openbot-cyd
+  friendly_name: OpenBot Keypad
+  mqtt_root: openbot            # same as mqtt2slack's [openbot] endpoint
+  max_hours: "12"               # keep in sync with hardware2mqtt max_request_hours
+  screen_timeout: 90s           # backlight off after this long with no key press
+  ack_timeout: 10s              # how long to wait for hardware2mqtt to answer
+  result_display: 10s           # how long "Posted!" / "Not sent" stays up
+  entry_timeout: 30s            # half-typed hours are cleared after this
+  confirm_timeout: 5s           # how long the "Close?" prompt waits for a 2nd CLOSE
+  reminder_every: "180"         # seconds between "time's up" chimes once the stated time passes
+  reminder_window: "900"        # seconds after the stated time to keep reminding (15 min)
+  speaker_volume: 60%           # rtttl gain, 0-100%
+
+# Button wiring: pick ONE.
+#   input-pcf8574-matrix.yaml  buttons wired as a 4x4 matrix on a PCF8574 (default)
+#   input-mcp23017.yaml        MCP23017, one button per pin
+packages:
+  buttons: !include input-pcf8574-matrix.yaml
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+  includes:
+    - openbot_ui.h
+  on_boot:
+    - priority: -100
+      then:
+        - script.execute: render
+        - script.execute: wake_screen
+
+esp32:
+  board: esp32dev
+
+logger:
+  level: INFO
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  ap:
+    ssid: "LHS-OpenBot-Keypad"
+    password: !secret fallback_ap_password
+
+captive_portal:
+
+ota:
+  - platform: esphome
+    password: !secret ota_password
+
+# MQTT only, same as the original openbot.yaml. Add `api:` if the space's
+# Home Assistant should also see this device.
+mqtt:
+  broker: !secret mqtt_server
+  username: !secret mqtt_username   # blank ("") if the broker allows anonymous logins
+  password: !secret mqtt_password
+  topic_prefix: esphome/openbot/keypad
+  discovery: false
+  keepalive: 15s
+  reboot_timeout: 5min
+  on_connect:
+    - script.execute: render
+  on_disconnect:
+    - script.execute: render
+  # Retained JSON snapshot from hardware2mqtt, e.g.
+  #   {"open": true, "hours": 3, "closing": 1795557600.0, "source": "keypad", "message": "..."}
+  # Sent on every status change and again from the broker after (re)connect.
+  # Copied into the ob_* text sensors below in the same string forms as the old
+  # per-topic values, so the rest of this file and openbot_ui.h are unchanged.
+  on_json_message:
+    topic: ${mqtt_root}/state
+    then:
+      - lambda: |-
+          bool open = x["open"] | false;
+          int hours = x["hours"] | 0;
+          double closing = x["closing"] | 0.0;
+          char closing_buf[24];
+          snprintf(closing_buf, sizeof(closing_buf), "%.1f", closing);
+          id(ob_hours).publish_state(std::to_string(hours));
+          id(ob_closing).publish_state(closing_buf);
+          id(ob_source).publish_state(x["source"] | "");
+          id(ob_last_message).publish_state(x["message"] | "");
+          id(ob_open).publish_state(open ? "True" : "False");
+          // Status at boot sets the baseline silently; changes chime via ob_message.
+          if (id(announced_open) < 0)
+            id(announced_open) = open ? 1 : 0;
+      - script.execute: render
+
+time:
+  - platform: sntp
+    id: sntp_clock
+    timezone: Europe/London
+    on_time_sync:
+      - script.execute: render
+
+# ----------------------------------------------------------------------------
+# State
+# ----------------------------------------------------------------------------
+globals:
+  - id: ui_state            # see ob::UiState in openbot_ui.h
+    type: int
+    initial_value: "0"
+  - id: entry               # digits typed so far
+    type: std::string
+    initial_value: '""'
+  - id: requested_hours
+    type: int
+    initial_value: "-1"
+  - id: error_text
+    type: std::string
+    initial_value: '""'
+  - id: key_action          # see ob::KeyAction
+    type: int
+    initial_value: "0"
+  # Sounds
+  - id: announced_open      # open state last chimed for: -1 unknown (boot), 0 closed, 1 open
+    type: int
+    initial_value: "-1"
+  - id: next_tune           # tune picked by status_chime
+    type: std::string
+    initial_value: '""'
+  - id: rem_closing         # closing time the reminders below belong to
+    type: int64_t
+    initial_value: "0"
+  - id: rem_slot            # last reminder slot played for rem_closing (-1 none)
+    type: int
+    initial_value: "-1"
+
+# Status from hardware2mqtt. Filled from the retained ${mqtt_root}/state JSON
+# (see mqtt: on_json_message above), so the screen has status straight after boot.
+# The plain openbot/open, /hours and /closing topics are not retained, so they
+# aren't used here.
+text_sensor:
+  - platform: template
+    id: ob_open             # "True" / "False"
+    internal: true
+    update_interval: never
+  - platform: template
+    id: ob_hours            # whole hours, e.g. "3"
+    internal: true
+    update_interval: never
+  - platform: template
+    id: ob_closing          # epoch seconds, e.g. "1795557600.0"
+    internal: true
+    update_interval: never
+  - platform: template
+    id: ob_source           # knob / keypad
+    internal: true
+    update_interval: never
+  - platform: template
+    id: ob_last_message
+    internal: true
+    update_interval: never
+  # Not retained: fires once per status change. hardware2mqtt publishes it
+  # last, so when it arrives openbot/state is already up to date.
+  - platform: mqtt_subscribe
+    id: ob_message
+    topic: ${mqtt_root}/message
+    internal: true
+    on_value:
+      # Welcome / extended / goodbye chime for every status change (keypad or knob).
+      - script.execute: status_chime
+      - if:
+          condition:
+            lambda: return id(ui_state) == ob::SENDING;
+          then:
+            - script.stop: ack_timer
+            - lambda: id(ui_state) = ob::SENT;
+            - script.execute: result_timer
+          else:
+            # Someone used the knob (or another keypad): light up so people see it.
+            - if:
+                condition:
+                  lambda: return id(ui_state) == ob::STATUS;
+                then:
+                  - script.execute: wake_screen
+      - script.execute: render
+
+# ----------------------------------------------------------------------------
+# I2C header for the button expander (see packages: above)
+# ----------------------------------------------------------------------------
+i2c:
+  - id: ext_i2c
+    sda: GPIO32
+    scl: GPIO25
+    frequency: 400kHz
+    scan: true
+
+# ----------------------------------------------------------------------------
+# Behaviour
+# ----------------------------------------------------------------------------
+script:
+  # Every button press lands here. key: "0".."9", "O" open, "C" close, "R" reset, "W" wake.
+  - id: handle_key
+    mode: queued
+    max_runs: 10
+    parameters:
+      key: string
+    then:
+      - lambda: |-
+          bool awake = id(backlight).remote_values.is_on();
+          id(key_action) = ob::handle_key(key, awake, id(ui_state), id(entry), id(requested_hours),
+                                          id(error_text), ${max_hours});
+      - script.execute: wake_screen
+      - if:
+          condition:
+            lambda: return id(key_action) == ob::A_SEND;
+          then:
+            - script.stop: entry_timer
+            - script.stop: result_timer
+            - script.stop: confirm_timer
+            - script.execute: send_request
+      - if:
+          condition:
+            lambda: return id(key_action) == ob::A_ERROR;
+          then:
+            - script.stop: entry_timer
+            - script.execute:
+                id: show_error
+                message: !lambda return id(error_text);
+      - if:
+          condition:
+            lambda: return id(key_action) == ob::A_RENDER;
+          then:
+            - if:
+                condition:
+                  lambda: return id(ui_state) == ob::ENTRY;
+                then:
+                  - script.stop: result_timer
+                  - script.execute: entry_timer
+                else:
+                  - script.stop: entry_timer
+            - if:
+                condition:
+                  lambda: return id(ui_state) == ob::CONFIRM_CLOSE;
+                then:
+                  - script.stop: result_timer
+                  - script.execute: confirm_timer
+                else:
+                  - script.stop: confirm_timer
+            - script.execute: render
+
+  - id: entry_timer
+    mode: restart
+    then:
+      - delay: ${entry_timeout}
+      - lambda: |-
+          if (id(ui_state) == ob::ENTRY) {
+            id(entry) = "";
+            id(ui_state) = ob::STATUS;
+          }
+      - script.execute: render
+
+  - id: confirm_timer
+    mode: restart
+    then:
+      - delay: ${confirm_timeout}
+      - lambda: |-
+          if (id(ui_state) == ob::CONFIRM_CLOSE) id(ui_state) = ob::STATUS;
+      - script.execute: render
+
+  - id: send_request
+    then:
+      - if:
+          condition:
+            mqtt.connected:
+          then:
+            - mqtt.publish:
+                topic: ${mqtt_root}/request/hours
+                payload: !lambda return std::to_string(id(requested_hours));
+                qos: 1
+                retain: false
+            - lambda: id(ui_state) = ob::SENDING;
+            - script.execute: ack_timer
+            - script.execute: render
+          else:
+            - script.execute:
+                id: show_error
+                message: "Not connected to MQTT.\nCheck WiFi / the broker."
+
+  - id: ack_timer
+    mode: restart
+    then:
+      - delay: ${ack_timeout}
+      - script.execute:
+          id: show_error
+          message: "OpenBot service didn't reply.\nIs hardware2mqtt running?"
+
+  - id: show_error
+    mode: restart
+    parameters:
+      message: string
+    then:
+      - lambda: |-
+          id(error_text) = message;
+          id(ui_state) = ob::FAILED;
+      - script.execute: render
+      - script.execute: result_timer
+
+  - id: result_timer
+    mode: restart
+    then:
+      - delay: ${result_display}
+      - lambda: |-
+          if (id(ui_state) == ob::SENT || id(ui_state) == ob::FAILED) id(ui_state) = ob::STATUS;
+      - script.execute: render
+
+  - id: wake_screen
+    mode: restart
+    then:
+      - light.turn_on:
+          id: backlight
+          brightness: 100%
+      - delay: ${screen_timeout}
+      - light.turn_off: backlight
+
+  # --- Sounds -------------------------------------------------------------
+  - id: status_chime
+    then:
+      - lambda: |-
+          bool now_open = ob::is_open(id(ob_open).state, id(ob_hours).state);
+          id(next_tune) = ob::status_tune(now_open, id(announced_open));
+          id(announced_open) = now_open ? 1 : 0;
+          id(rem_slot) = -1;   // new status: reminders start afresh
+      - script.execute:
+          id: play_tune
+          tune: !lambda return id(next_tune);
+
+  - id: play_tune
+    mode: restart
+    parameters:
+      tune: string
+    then:
+      - output.turn_on: speaker_enable
+      - rtttl.play:
+          rtttl: !lambda return tune;
+
+  - id: render
+    then:
+      - lvgl.label.update:
+          id: lbl_headline
+          text: !lambda return ob::headline(id(ui_state), id(entry), id(ob_open).state, id(ob_hours).state);
+      - lvgl.label.update:
+          id: lbl_detail
+          text: !lambda |-
+            auto now = id(sntp_clock).now();
+            return ob::detail(id(ui_state), id(entry), id(ob_open).state, id(ob_hours).state,
+                              id(ob_closing).state, id(ob_source).state,
+                              now.is_valid() ? now.timestamp : 0, id(error_text), ${max_hours});
+      - lvgl.label.update:
+          id: lbl_message
+          text: !lambda |-
+            if (id(ui_state) == ob::STATUS || id(ui_state) == ob::SENT) return id(ob_last_message).state;
+            return std::string("");
+      - lvgl.label.update:
+          id: lbl_clock
+          text: !lambda |-
+            auto now = id(sntp_clock).now();
+            return now.is_valid() ? now.strftime("%a %H:%M") : std::string("--:--");
+      - lvgl.label.update:
+          id: lbl_conn
+          text: !lambda |-
+            if (!wifi::global_wifi_component->is_connected()) return std::string("WiFi offline");
+            if (!mqtt::global_mqtt_client->is_connected()) return std::string("MQTT offline");
+            return std::string("Online");
+      # Banner colour (static values per state; see ob::Colour)
+      - if:
+          condition:
+            lambda: return ob::colour(id(ui_state), id(ob_open).state, id(ob_hours).state) == ob::C_UNKNOWN;
+          then:
+            - lvgl.widget.update: { id: banner, bg_color: 0x455A64 }
+      - if:
+          condition:
+            lambda: return ob::colour(id(ui_state), id(ob_open).state, id(ob_hours).state) == ob::C_OPEN;
+          then:
+            - lvgl.widget.update: { id: banner, bg_color: 0x2E7D32 }
+      - if:
+          condition:
+            lambda: return ob::colour(id(ui_state), id(ob_open).state, id(ob_hours).state) == ob::C_CLOSED;
+          then:
+            - lvgl.widget.update: { id: banner, bg_color: 0x37474F }
+      - if:
+          condition:
+            lambda: return ob::colour(id(ui_state), id(ob_open).state, id(ob_hours).state) == ob::C_ENTRY;
+          then:
+            - lvgl.widget.update: { id: banner, bg_color: 0x1565C0 }
+      - if:
+          condition:
+            lambda: return ob::colour(id(ui_state), id(ob_open).state, id(ob_hours).state) == ob::C_SENDING;
+          then:
+            - lvgl.widget.update: { id: banner, bg_color: 0xEF6C00 }
+      - if:
+          condition:
+            lambda: return ob::colour(id(ui_state), id(ob_open).state, id(ob_hours).state) == ob::C_SENT;
+          then:
+            - lvgl.widget.update: { id: banner, bg_color: 0x00897B }
+      - if:
+          condition:
+            lambda: return ob::colour(id(ui_state), id(ob_open).state, id(ob_hours).state) == ob::C_FAILED;
+          then:
+            - lvgl.widget.update: { id: banner, bg_color: 0xC62828 }
+      - if:
+          condition:
+            lambda: return ob::colour(id(ui_state), id(ob_open).state, id(ob_hours).state) == ob::C_CONFIRM;
+          then:
+            - lvgl.widget.update: { id: banner, bg_color: 0xAD1457 }
+
+interval:
+  - interval: 30s
+    then:
+      - script.execute: render
+  # "Time's up" reminders: once the stated closing time passes, chime every
+  # ${reminder_every}s for ${reminder_window}s, then stop. Uses the closing time
+  # from the retained openbot/state, so it works whichever interface opened the space and
+  # survives a reboot. Extending or closing (new status) stops it.
+  - interval: 15s
+    then:
+      - if:
+          condition:
+            lambda: |-
+              auto now = id(sntp_clock).now();
+              if (!now.is_valid()) return false;
+              return ob::reminder_due(id(ob_open).state, id(ob_hours).state, id(ob_closing).state,
+                                      now.timestamp, ${reminder_every}, ${reminder_window},
+                                      id(rem_closing), id(rem_slot));
+          then:
+            - script.execute: wake_screen
+            - script.execute: render
+            - script.execute:
+                id: play_tune
+                tune: !lambda return std::string(ob::tune_attention());
+
+# ----------------------------------------------------------------------------
+# Display: ST7796 on HSPI (IO14/13/12), backlight IO27
+# ----------------------------------------------------------------------------
+spi:
+  - id: lcd_spi
+    clk_pin: GPIO14
+    mosi_pin: GPIO13
+    miso_pin: GPIO12
+
+display:
+  - platform: ili9xxx
+    id: lcd
+    spi_id: lcd_spi
+    model: ST7796
+    cs_pin: GPIO15
+    dc_pin: GPIO2
+    data_rate: 40MHz
+    # If colours look wrong try RGB; if they look like a photo negative flip invert_colors.
+    color_order: BGR
+    invert_colors: false
+    # LVGL draws straight to the panel, so no full frame buffer is allocated
+    # (a 320x480 buffer would not fit in RAM on this board without PSRAM).
+    auto_clear_enabled: false
+    update_interval: never
+
+output:
+  - platform: ledc
+    id: backlight_pwm
+    pin: GPIO27
+  # RGB LED on the back (common anode, low = on): hold it off.
+  - { platform: gpio, id: led_r, pin: { number: GPIO22, inverted: true } }
+  - { platform: gpio, id: led_g, pin: { number: GPIO16, inverted: true } }
+  - { platform: gpio, id: led_b, pin: { number: GPIO17, inverted: true } }
+  # Speaker: CYD "SPEAK" connector. IO26 feeds the onboard amp, IO4 enables it (low = on).
+  - platform: ledc
+    id: speaker_pwm
+    pin: GPIO26
+  - platform: gpio
+    id: speaker_enable
+    pin: { number: GPIO4, inverted: true }
+
+rtttl:
+  id: speaker
+  output: speaker_pwm
+  gain: ${speaker_volume}
+  on_finished_playback:
+    - output.turn_off: speaker_enable   # amp off between tunes: no idle hiss
+
+light:
+  - platform: monochromatic
+    id: backlight
+    name: Backlight
+    output: backlight_pwm
+    restore_mode: ALWAYS_ON
+    default_transition_length: 250ms
+
+# ----------------------------------------------------------------------------
+# UI (portrait 320x480)
+# ----------------------------------------------------------------------------
+lvgl:
+  displays: lcd
+  buffer_size: 25%
+  log_level: WARN
+  default_font: montserrat_18
+  bg_color: 0x0F1216
+  widgets:
+    - obj:
+        id: banner
+        x: 0
+        y: 0
+        width: 320
+        height: 150
+        radius: 0
+        border_width: 0
+        pad_all: 0
+        bg_color: 0x455A64
+        scrollable: false
+        widgets:
+          - label:
+              align: TOP_MID
+              y: 12
+              text: "LEEDS HACKSPACE  -  OPENBOT"
+              text_font: montserrat_14
+              text_color: 0xFFFFFF
+              text_opa: 80%
+          - label:
+              id: lbl_headline
+              align: CENTER
+              y: 12
+              text: "Starting..."
+              text_font: montserrat_48
+              text_color: 0xFFFFFF
+    - label:
+        id: lbl_detail
+        x: 16
+        y: 166
+        width: 288
+        long_mode: WRAP
+        text: ""
+        text_font: montserrat_22
+        text_color: 0xFFFFFF
+    - label:
+        id: lbl_message
+        x: 16
+        y: 270
+        width: 288
+        height: 120
+        long_mode: WRAP
+        text: ""
+        text_font: montserrat_16
+        text_color: 0x90A4AE
+    - label:
+        x: 16
+        y: 404
+        width: 288
+        long_mode: WRAP
+        text: "WAKE, type hours, press OPEN.  CLOSE twice closes the space.  RESET clears."
+        text_font: montserrat_14
+        text_color: 0x607D8B
+    - obj:
+        x: 0
+        y: 444
+        width: 320
+        height: 36
+        radius: 0
+        border_width: 0
+        pad_all: 0
+        bg_color: 0x1A1F25
+        scrollable: false
+        widgets:
+          - label:
+              id: lbl_clock
+              align: LEFT_MID
+              x: 16
+              text: "--:--"
+              text_font: montserrat_16
+              text_color: 0xB0BEC5
+          - label:
+              id: lbl_conn
+              align: RIGHT_MID
+              x: -16
+              text: ""
+              text_font: montserrat_16
+              text_color: 0xB0BEC5

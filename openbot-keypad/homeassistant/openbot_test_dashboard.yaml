@@ -1,0 +1,37 @@
+# Paste as a view: Dashboard > Edit > three dots > Raw configuration editor,
+# add under `views:` (or into a new dashboard).
+title: OpenBot test
+path: openbot-test
+icon: mdi:door-open
+cards:
+  - type: entities
+    title: Status (what the keypad sees)
+    entities:
+      - binary_sensor.openbot_open
+      - sensor.openbot_hours
+      - sensor.openbot_closing
+      - sensor.openbot_source
+      - sensor.openbot_last_message
+      - binary_sensor.openbot_keypad_online
+      - sensor.openbot_last_request
+  - type: entities
+    title: Simulate the knob box
+    entities:
+      - input_number.openbot_test_knob_hours
+      - entity: script.openbot_test_knob_press
+        name: Press knob button
+  - type: entities
+    title: Test controls
+    entities:
+      - input_boolean.openbot_test_service
+      - input_number.openbot_test_reply_delay
+      - input_number.openbot_test_expire_minutes
+      - entity: script.openbot_test_open_expiring
+        name: Open, expiring soon
+      - entity: script.openbot_test_clear_status
+        name: Clear retained status
+  - type: logbook
+    title: Fake Slack
+    hours_to_show: 24
+    target:
+      entity_id: input_text.openbot_test_slack
