@@ -41,7 +41,7 @@ messageCloseSpace=[
 from contextlib import closing
 import paho.mqtt.client as mqtt
 import configparser # TODO Add config
-import math, sched, time, random, datetime
+import math, sched, time, random, datetime, json
 
 config = configparser.ConfigParser()
 
@@ -74,14 +74,21 @@ def publishStatus(hours, source):
         msg = msgTemplate[0] + (msgTemplate[1] if (hours == 1) else str(hours) + " hours") + msgTemplate[2] + " (" + datetime.datetime.fromtimestamp(closing).strftime('%H:%M') + ")"
     else:
         msg = random.sample(messageCloseSpace, 1)[0];
-    # State topics are retained so displays (e.g. the CYD keypad) show status after a reboot.
-    client.publish("openbot/source", source, retain=True)
-    client.publish("openbot/hours", str(hours), retain=True)
-    client.publish("openbot/closing", str(closing), retain=True)
-    client.publish("openbot/open", str(open), retain=True)
-    client.publish("openbot/last_message", str(msg), retain=True)
-    # NOT retained: mqtt2slack posts every openbot/message it receives, so a
-    # retained copy would be re-posted to Slack whenever mqtt2slack reconnects.
+    # The existing topics stay NOT retained: other hackspace kit may act on
+    # openbot/open or openbot/hours, and a retained copy would be replayed to it
+    # on every restart/reconnect (and mqtt2slack would re-post openbot/message).
+    client.publish("openbot/open", str(open))
+    client.publish("openbot/hours", str(hours))
+    client.publish("openbot/closing", str(closing))
+    # One retained snapshot for displays (e.g. the CYD keypad), so they show the
+    # current status straight after a reboot. Nothing else subscribes to it.
+    client.publish("openbot/state", json.dumps({
+        "open": open,
+        "hours": hours,
+        "closing": closing,
+        "source": source,
+        "message": msg,
+    }), retain=True)
     # Published last: the keypad treats it as "request handled".
     client.publish("openbot/message", str(msg))
 
